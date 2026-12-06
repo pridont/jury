@@ -90,7 +90,11 @@ async function notify(args: string[]): Promise<void> {
 
   const status = await run('git', ['status', '--porcelain'], { cwd: repo.root, timeoutMs: 10_000 });
   if (status.code !== 0 || status.stdout.trim() === '') return;
-  if (await openBeside(repo)) await fs.writeFile(pid, 'opening').catch(() => {});
+  // Claimed before opening, so the new jury's pid, written as it starts, is never overwritten.
+  await fs.writeFile(pid, 'opening');
+  if (await openBeside(repo)) return;
+  const now = await fs.readFile(pid, 'utf8').catch(() => '');
+  if (now === 'opening') await fs.rm(pid, { force: true });
 }
 
 /**

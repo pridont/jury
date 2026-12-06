@@ -16,7 +16,7 @@ import { reconcileComments } from '../model/comments.js';
 import { classifyScaffolding } from '../model/classify.js';
 import { heuristicCohorts } from '../model/heuristic.js';
 import { buildOrder, layerEntry, progress, step, stepLayer, type Entry } from '../model/order.js';
-import { describeSpec, type ReviewSpec } from '../model/types.js';
+import { describeSpec, type Hunk, type ReviewSpec } from '../model/types.js';
 import { Cache } from '../agent/cache.js';
 import { Queue } from '../agent/queue.js';
 import { ClaudeProvider } from '../agent/providers/claude.js';
@@ -29,6 +29,7 @@ import { killAll } from '../util/exec.js';
 import { draw, lineAt, type Ui } from './draw.js';
 import { deliver, formatNotes } from './agent.js';
 import { programStatus, type State } from './status.js';
+import { takeMouse } from './mouse.js';
 import { highlightHunk, type Token } from './highlight.js';
 
 /** Same limit as the extension's `jury.ai.summariseUpTo` default. */
@@ -149,6 +150,13 @@ export async function runApp(repo: Repo, spec: ReviewSpec, options: { ai: boolea
     log,
   });
 
+  /**
+   * The hunks of the last load that succeeded: what a refresh carries marks over from. Not
+   * `session.files`, which is empty while the first load runs and after one fails; carrying
+   * marks over from nothing would drop every one of them, and save that.
+   */
+  let known: Hunk[] | null = null;
+
   /** Acquire, classify, group by file. The model passes follow in the background. */
   const load = async (): Promise<boolean> => {
     const live = session.reload();
@@ -166,6 +174,7 @@ export async function runApp(repo: Repo, spec: ReviewSpec, options: { ai: boolea
       session.cohorts = heuristicCohorts(session.files);
       session.overview = '';
       session.notes = [];
+      if (live()) known = session.files.flatMap((file) => file.hunks);
     } catch (error) {
       session.files = [];
       session.cohorts = [];
@@ -237,10 +246,10 @@ export async function runApp(repo: Repo, spec: ReviewSpec, options: { ai: boolea
   /** Re-diff, keep the marks whose hunks are untouched, and group again. */
   const refresh = async () => {
     queue.cancel(session.id);
-    const previous = session.files.flatMap((file) => file.hunks);
+    const previous = known;
     session.clustered = false;
     session.changed = new Set();
-    if (!(await load()) || session.error) return;
+    if (!(await load()) || session.error || previous === null) return;
     const current = session.files.flatMap((file) => file.hunks);
     const { marks, changed, anchors, report } = reconcileMarks(previous, current, session.marks);
     session.marks = marks;
@@ -252,9 +261,10 @@ export async function runApp(repo: Repo, spec: ReviewSpec, options: { ai: boolea
 
   const toggle = async (ids: readonly string[], on: boolean) => {
     for (const id of ids) on ? session.marks.add(id) : session.marks.delete(id);
-    // Only the last mark changes what the terminal is told: the reviewer is here, reading.
+    // Only finishing, or unfinishing, changes what the terminal is told: the reviewer is
+    // here, reading, and needs no telling that hunks are left.
     const { reviewed, total } = progress(ui.order, marked);
-    if (total > 0 && reviewed === total) settle();
+    if ((total > 0 && reviewed === total) || reported.includes('state=idle')) settle();
     await persist();
   };
 
@@ -264,44 +274,65 @@ export async function runApp(repo: Repo, spec: ReviewSpec, options: { ai: boolea
     // A removed line has no place in the file on disk; open where the new side is instead.
     const at = lineAt(entry.hunk, ui.cursor);
     const line = contentSide(entry.file) === 'new' && at.side === 'old' ? lineAt(entry.hunk, ui.cursor + 1).line : at.line;
+    // Through the shell, as other programs run it: `code --wait` is a command with arguments.
     const editor = process.env['VISUAL'] || process.env['EDITOR'] || 'vi';
+    const args = [`+${line}`, entry.file.path];
     teardown(false);
-    spawnSync(editor, [`+${line}`, entry.file.path], { cwd: repo.root, stdio: 'inherit' });
+    const result =
+      process.platform === 'win32'
+        ? spawnSync(`${editor} ${args.map((a) => `"${a}"`).join(' ')}`, { cwd: repo.root, stdio: 'inherit', shell: true })
+        : spawnSync('/bin/sh', ['-c', `${editor} "$@"`, 'sh', ...args], { cwd: repo.root, stdio: 'inherit' });
     setup();
+    if (result.error || result.status !== 0) say(`${editor} failed: ${result.error?.message ?? `exit ${result.status}`}`);
     void refresh();
   };
 
-  const saveNote = async (body: string) => {
+  /**
+   * Where the note being typed goes: fixed when it is started, since a refresh while it is
+   * being typed can move the view to other code.
+   */
+  let noteAt: { hunkId: string; offset: number; side: 'old' | 'new' } | null = null;
+  const startNote = () => {
     const entry = ui.order[ui.at];
-    if (!entry || !body.trim()) return;
-    const offset = ui.cursor;
-    session.comments.push({
-      id: randomUUID(),
-      hunkId: entry.hunk.id,
-      offset,
-      side: entry.hunk.lines[offset]?.[0] === '-' ? 'old' : 'new',
-      body: body.trim(),
-      orphaned: false,
-      moved: false,
-      createdAt: Date.now(),
-    });
+    if (!entry) return;
+    noteAt = { hunkId: entry.hunk.id, offset: ui.cursor, side: entry.hunk.lines[ui.cursor]?.[0] === '-' ? 'old' : 'new' };
+    ui.input = '';
+    render();
+  };
+  const saveNote = async (body: string) => {
+    const at = noteAt;
+    noteAt = null;
+    if (!at || !body.trim()) return;
+    // Its code changed while the note was written: kept, and listed as having lost its place.
+    const orphaned = !ui.order.some((e) => e.hunk.id === at.hunkId);
+    session.comments.push({ id: randomUUID(), ...at, body: body.trim(), orphaned, moved: false, createdAt: Date.now() });
+    if (orphaned) say('note saved, but the code it was on changed while you wrote it');
     await persist();
   };
 
   /** Hand the notes not yet sent to the agent, in the pane `jury notify` was last run from. */
+  let sending = false;
   const sendNotes = async () => {
+    // One send at a time: a second press during the first would send the same notes again.
+    if (sending) return;
     const notes = session.comments.filter(
       (c) => !c.resolved && !c.sentToAgent && !c.orphaned && ui.order.some((e) => e.hunk.id === c.hunkId),
     );
     const count = `${notes.length} note${notes.length === 1 ? '' : 's'}`;
     if (notes.length === 0) return say('no unsent notes (c to write one)');
-    say(`sending ${count}…`);
-    const delivery = await deliver(repo, formatNotes(notes, ui.order));
-    if (!delivery.sent) return say(`${count} not sent: ${delivery.why}`);
-    const at = Date.now();
-    for (const note of notes) note.sentToAgent = at;
-    await persist();
-    say(`sent ${count} (${delivery.how})`);
+    sending = true;
+    try {
+      say(`sending ${count}…`);
+      const what = spec.kind === 'worktree' ? 'your uncommitted changes' : describeSpec(spec);
+      const delivery = await deliver(repo, formatNotes(notes, ui.order, what));
+      if (!delivery.sent) return say(`${count} not sent: ${delivery.why}`);
+      const at = Date.now();
+      for (const note of notes) note.sentToAgent = at;
+      await persist();
+      say(`sent ${count} (${delivery.how})`);
+    } finally {
+      sending = false;
+    }
   };
 
   const onKey = (str: string | undefined, key: readline.Key) => {
@@ -359,9 +390,7 @@ export async function runApp(repo: Repo, spec: ReviewSpec, options: { ai: boolea
         if (!entry) return;
         return void toggle(entry.layer.hunkIds, true).then(() => go(stepLayer(ui.order, ui.at, 1)));
       case 'c':
-        if (!entry) return;
-        ui.input = '';
-        return render();
+        return startNote();
       case 's':
         ui.mode = ui.mode === 'walkthrough' ? 'diff' : 'walkthrough';
         ui.scroll = 0;
@@ -406,8 +435,8 @@ export async function runApp(repo: Repo, spec: ReviewSpec, options: { ai: boolea
       if (index >= 0) go(index);
     } else if (hit.kind === 'line') {
       ui.cursor = hit.index;
-      if (double) ui.input = '';
-      render();
+      if (double) startNote();
+      else render();
     } else move(Math.max(1, Math.floor(bodyHeight / 2)));
   };
 
@@ -445,16 +474,15 @@ export async function runApp(repo: Repo, spec: ReviewSpec, options: { ai: boolea
   const keys = new PassThrough();
   readline.emitKeypressEvents(keys);
   keys.on('keypress', onKey);
+  let held = '';
   process.stdin.on('data', (chunk: Buffer) => {
-    // eslint-disable-next-line no-control-regex
-    // Anything shaped like a report is swallowed, even a malformed one, so none of it leaks out as keys.
-    const text = chunk.toString('utf8').replace(/\x1b\[<([\d;]*)([Mm])/g, (_, params: string, kind: string) => {
-      const [button, x = '0', y = '0'] = params.split(';');
-      if (button === '64') move(-3);
-      else if (button === '65') move(3);
-      else if (button === '0' && kind === 'M') click(Number(x) - 1, Number(y) - 1);
-      return '';
-    });
+    const { keys: text, reports, rest } = takeMouse(held + chunk.toString('utf8'));
+    held = rest;
+    for (const { button, x, y, pressed } of reports) {
+      if (button === 64) move(-3);
+      else if (button === 65) move(3);
+      else if (button === 0 && pressed) click(x - 1, y - 1);
+    }
     if (text) keys.write(text);
   });
   out.on('resize', () => {

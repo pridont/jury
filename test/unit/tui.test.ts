@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { draw, fit, lineAt, type Review, type Ui } from '../../src/tui/draw.js';
 import { deliver, formatNotes, rememberAgent } from '../../src/tui/agent.js';
 import { programStatus } from '../../src/tui/status.js';
+import { takeMouse } from '../../src/tui/mouse.js';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -143,7 +144,8 @@ describe('lineAt', () => {
 
 describe('formatNotes', () => {
   it('says where each note is, quotes the line, and keeps the note', () => {
-    const text = formatNotes([{ ...review.comments[0]!, offset: 2, side: 'new' }], ui.order);
+    const text = formatNotes([{ ...review.comments[0]!, offset: 2, side: 'new' }], ui.order, 'main...feature');
+    expect(text.startsWith('Review notes on main...feature, from Jury:')).toBe(true);
     expect(text).toContain('1. src/token.ts:13');
     expect(text).toContain('> +return exp <= now;');
     expect(text).toContain('inclusive now?');
@@ -243,10 +245,63 @@ describe('deliver', () => {
     expect(await readFile(out, 'utf8')).toBe('%7\nthe notes');
   });
 
+  it.skipIf(process.platform === 'win32')("never gives the command jury's own pane in place of the agent's", async () => {
+    const repo = await repoIn();
+    await rememberAgent(repo, { WEZTERM_PANE: '3' });
+    const out = path.join(repo.root, 'out.txt');
+    process.env['JURY_SEND_COMMAND'] = `echo "[$TMUX_PANE][$WEZTERM_PANE]" > '${out}'`;
+    process.env['TMUX_PANE'] = '%jury';
+    try {
+      expect((await deliver(repo, 'x')).sent).toBe(true);
+    } finally {
+      delete process.env['JURY_SEND_COMMAND'];
+      delete process.env['TMUX_PANE'];
+    }
+    expect(await readFile(out, 'utf8')).toBe('[][3]\n');
+  });
+
+  it('sends nothing through the command when the agent pane is not known, and forgets a pane when told by a caller with none', async () => {
+    const repo = await repoIn();
+    await rememberAgent(repo, { TMUX_PANE: '%7' });
+    await rememberAgent(repo, {});
+    process.env['JURY_SEND_COMMAND'] = 'exit 0';
+    try {
+      const result = await deliver(repo, 'the notes');
+      expect(result.sent).toBe(false);
+    } finally {
+      delete process.env['JURY_SEND_COMMAND'];
+    }
+    expect(await readFile(path.join(repo.root, 'jury', 'notes.md'), 'utf8')).toBe('the notes');
+  });
+
   it('saves the notes to a file, unsent, when there is no way to reach the agent', async () => {
     const repo = await repoIn();
     const result = await deliver(repo, 'the notes');
     expect(result.sent).toBe(false);
     expect(await readFile(path.join(repo.root, 'jury', 'notes.md'), 'utf8')).toBe('the notes');
+  });
+});
+
+describe('takeMouse', () => {
+  it('takes whole reports out and leaves the keys', () => {
+    expect(takeMouse('j\x1b[<0;12;5Mk\x1b[<0;12;5m')).toEqual({
+      keys: 'jk',
+      reports: [
+        { button: 0, x: 12, y: 5, pressed: true },
+        { button: 0, x: 12, y: 5, pressed: false },
+      ],
+      rest: '',
+    });
+  });
+
+  it('holds back a report cut off at the end of a read, so none of it reads as keys', () => {
+    const first = takeMouse('j\x1b[<65;80;4');
+    expect(first).toEqual({ keys: 'j', reports: [], rest: '\x1b[<65;80;4' });
+    const second = takeMouse(first.rest + '0M');
+    expect(second).toEqual({ keys: '', reports: [{ button: 65, x: 80, y: 40, pressed: true }], rest: '' });
+  });
+
+  it('leaves escape and arrow keys alone', () => {
+    expect(takeMouse('\x1b[B\x1b')).toEqual({ keys: '\x1b[B\x1b', reports: [], rest: '' });
   });
 });

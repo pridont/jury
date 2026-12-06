@@ -16,10 +16,13 @@ function agentFile(repo: Repo): string {
   return path.join(stateDir(repo), 'agent.json');
 }
 
-/** Keep the pane variables of whoever called `jury notify`: the agent, normally. */
+/**
+ * Keep the pane variables of whoever called `jury notify`: the agent, normally. A caller with
+ * none forgets the last one, rather than leave notes going to a pane the agent has left.
+ */
 export async function rememberAgent(repo: Repo, env: NodeJS.ProcessEnv): Promise<void> {
   const pane = Object.fromEntries(PANE_VARIABLES.filter((name) => env[name]).map((name) => [name, env[name]!]));
-  if (Object.keys(pane).length === 0) return;
+  if (Object.keys(pane).length === 0) return fs.rm(agentFile(repo), { force: true });
   await fs.mkdir(stateDir(repo), { recursive: true });
   await fs.writeFile(agentFile(repo), JSON.stringify({ pane, at: Date.now() }));
 }
@@ -33,8 +36,11 @@ async function agentPane(repo: Repo): Promise<Record<string, string>> {
   }
 }
 
-/** The notes as one prompt: where each is, the line it is on, and what the reviewer said. */
-export function formatNotes(notes: readonly Comment[], order: readonly Entry[]): string {
+/**
+ * The notes as one prompt: where each is, the line it is on, and what the reviewer said.
+ * `what` names the change reviewed, as in "Review notes on {what}".
+ */
+export function formatNotes(notes: readonly Comment[], order: readonly Entry[], what: string): string {
   const parts = notes.map((note, index) => {
     const entry = order.find((e) => e.hunk.id === note.hunkId);
     if (!entry) return `${index + 1}. ${note.body}`;
@@ -44,7 +50,7 @@ export function formatNotes(notes: readonly Comment[], order: readonly Entry[]):
     const quote = code ? `\n   > ${code}` : '';
     return `${index + 1}. ${where}, in "${entry.layer.title}"${quote}\n   ${note.body.replace(/\n/g, '\n   ')}`;
   });
-  return `Review notes on your uncommitted changes, from Jury:\n\n${parts.join('\n\n')}\n\nPlease address each note.`;
+  return `Review notes on ${what}, from Jury:\n\n${parts.join('\n\n')}\n\nPlease address each note.`;
 }
 
 export type Delivery = { sent: true; how: string } | { sent: false; why: string };
@@ -56,13 +62,18 @@ export type Delivery = { sent: true; how: string } | { sent: false; why: string 
  *    variables in its environment. Any terminal that can be scripted can be reached this way.
  * 2. Rex, when the agent ran in a Rex pane: typed into its prompt and submitted.
  * 3. Otherwise `.git/jury/notes.md`, for the reviewer to hand over. Not counted as sent.
+ *
+ * Without a known agent pane nothing is sent: jury's own pane variables must never stand in
+ * for the agent's, or the notes would be typed into jury itself, as key presses.
  */
 export async function deliver(repo: Repo, text: string): Promise<Delivery> {
   const pane = await agentPane(repo);
   const command = process.env['JURY_SEND_COMMAND'];
-  if (command) {
+  if (command && Object.keys(pane).length > 0) {
     const [shell, flag] = process.platform === 'win32' ? ['cmd.exe', '/c'] : ['/bin/sh', '-c'];
-    const result = await run(shell, [flag, command], { cwd: repo.root, stdin: text, env: { ...process.env, ...pane }, timeoutMs: 15_000 });
+    // Emptied, not left out: `run` lays the environment it is given over jury's own.
+    const none = Object.fromEntries(PANE_VARIABLES.map((name) => [name, '']));
+    const result = await run(shell, [flag, command], { cwd: repo.root, stdin: text, env: { ...none, ...pane }, timeoutMs: 15_000 });
     return result.code === 0 ? { sent: true, how: 'JURY_SEND_COMMAND' } : { sent: false, why: result.stderr.trim() || `JURY_SEND_COMMAND exited ${result.code}` };
   }
   if (pane['REX_BLOCK']) {
@@ -72,7 +83,8 @@ export async function deliver(repo: Repo, text: string): Promise<Delivery> {
   const file = path.join(stateDir(repo), 'notes.md');
   await fs.mkdir(stateDir(repo), { recursive: true });
   await fs.writeFile(file, text);
-  return { sent: false, why: `no way to reach the agent's pane; saved to ${path.relative(repo.root, file)}` };
+  const why = Object.keys(pane).length === 0 ? "the agent's pane is not known (jury notify records it)" : "no way to reach the agent's pane";
+  return { sent: false, why: `${why}; saved to ${path.relative(repo.root, file)}` };
 }
 
 /**
