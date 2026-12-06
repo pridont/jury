@@ -3,7 +3,8 @@ import * as vscode from 'vscode';
 import { documentSymbols } from '../enrich.js';
 import { covers } from '../model/comments.js';
 import type { Hunk } from '../model/types.js';
-import type { Session, SessionHost } from '../session.js';
+import type { Session } from '../session.js';
+import type { SessionHost } from './host.js';
 import { pairLines } from './definitions.js';
 import { contentUri, fileForUri } from './diff.js';
 

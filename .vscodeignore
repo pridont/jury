@@ -15,3 +15,4 @@ out/**
 .vscode-test.mjs
 tsconfig.e2e.json
 .claude/**
+dist/jury.js

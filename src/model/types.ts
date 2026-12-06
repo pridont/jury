@@ -145,4 +145,6 @@ export type Comment = {
   posted?: { reviewId: number; bodyHash: string; at: number };
   /** Settled, by the reviewer's say-so. Kept for the record, but not sent to GitHub. */
   resolved?: boolean;
+  /** When the terminal front end sent this note to the coding agent's session, so it is sent once. */
+  sentToAgent?: number;
 };

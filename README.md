@@ -297,6 +297,81 @@ READMEs are collected into a **Scaffolding** group at the end. They are skipped 
 stepping through the review and not counted in progress. Each shows why it was moved, and
 you can bring any of them back with **Not Scaffolding**.
 
+## In the terminal
+
+`jury` is the same review in a terminal: cohorts and steps on the left, the hunk being read
+on the right, the same model passes, and the same marks and notes as the extension (both
+keep them in `.git/jury/`).
+
+```
+npm run build && npm link   # puts `jury` on PATH
+jury                        # working tree; also --staged, BASE...HEAD, REV, --no-ai
+```
+
+| Key | Action |
+|---|---|
+| `j` / `k` | Next / previous hunk |
+| `J` / `K` | Next / previous step |
+| `space` | Mark this hunk and go to the next unread one |
+| `m` / `M` | Mark this hunk / mark this step and go to the next |
+| `u` | Next unread hunk |
+| `↑` / `↓`, mouse wheel | Move the line cursor; the view scrolls with it |
+| `ctrl+d` / `ctrl+u` | Move it half a screen |
+| `c` | Leave a note on the cursor's line |
+| `a` | Send the notes not yet sent to the Claude session (see below) |
+| `s` | Walkthrough: the summary, and each cohort's questions to check |
+| `e` | Open the file at the cursor's line in `$EDITOR` |
+| `r` / `R` | Refresh the diff / group again with the model |
+
+The mouse works too. Click a step or cohort to go to it, or a step's tick to mark or unmark
+all of it. Click a line to put the cursor on it, double-click it to leave a note there, and
+click a key in the bottom row to press it. To select text with the mouse, hold `shift`
+(`option` in some terminals) while you drag.
+
+Code is coloured with the grammars and themes VS Code uses (through Shiki), in a terminal
+with 24-bit colour. Added and removed lines are marked by their background. The theme is
+`dark-plus`; set `JURY_THEME` to another, such as `light-plus` for a light terminal.
+
+### Following a coding agent
+
+`jury notify` says the code changed. Every `jury` open on the repository re-reads it,
+keeping marks on hunks that did not change. Run it when an agent finishes a turn, from a
+git hook, or by hand:
+
+```
+jury notify [DIR]        # DIR, else `cwd` from JSON on stdin (as hooks send it), else here
+jury notify --open       # and open a jury beside the caller if none is open
+```
+
+For Claude Code, make it a `Stop` hook in `~/.claude/settings.json`:
+
+```json
+{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "jury notify --open" }] }] } }
+```
+
+`notify` also remembers the pane it was run from: the agent's. `a` sends your notes there,
+each with its file and line, the line it is on, and what you wrote, and marks them
+**(sent)** so they go once. How they get there:
+
+| | Notes (`a`) | `--open` |
+|---|---|---|
+| `JURY_SEND_COMMAND` / `JURY_OPEN_COMMAND` set | Run by the shell. Notes on stdin, and the agent pane's variables (`TMUX_PANE`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `ZELLIJ_PANE_ID`, `REX_BLOCK`) set | Run by the shell, with `JURY_ROOT` and `JURY_COMMAND` set |
+| Otherwise, in [Rex](https://www.superlogical.com/rex) | Typed into the agent's prompt and submitted | A split beside the agent |
+| Otherwise | Saved to `.git/jury/notes.md` | Nothing; run `jury` yourself |
+
+For tmux, for example:
+
+```sh
+export JURY_SEND_COMMAND='tmux load-buffer -b jury - && tmux paste-buffer -p -d -b jury -t "$TMUX_PANE" && tmux send-keys -t "$TMUX_PANE" Enter'
+export JURY_OPEN_COMMAND='tmux split-window -h -d -c "$JURY_ROOT" "$JURY_COMMAND"'
+```
+
+Jury also tells the terminal what it is doing with the
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+(OSC 7501): *working* while it reads and groups the change, *done* while hunks are left to
+read, *idle* once all are reviewed, *error* if the change cannot be read. A terminal that
+supports it can show that a review is waiting, as it would a finished build; others ignore it.
+
 ## Models
 
 Jury uses the `claude` CLI, so there is no API key to set up.

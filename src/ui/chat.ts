@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { SessionHost } from '../session.js';
+import type { SessionHost } from './host.js';
 import type { Navigator } from './nav.js';
 import { askContext, askPrompt, type AskScope } from '../agent/prompts/ask.js';
 import { inputBudget, ProviderError, type Chunk, type Provider } from '../agent/provider.js';

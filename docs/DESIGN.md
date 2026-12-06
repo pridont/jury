@@ -380,3 +380,25 @@ dependencies, which is why packaging uses `vsce package --no-dependencies`.
   check point attention; the reviewer does the judging.
 - **A custom webview.** VS Code's own diff editor, comments and chat already do the job,
   and they come with language support.
+
+## In the terminal
+
+`jury` (`src/tui`) is a second front end on the same core: it reads git, groups with the
+same passes and keeps marks and notes in the same files, so the extension and the terminal
+see one review. Nothing under `src/tui` loads `vscode`, which is why `Session` no longer
+holds the editor's `SessionHost`.
+
+It is built to fit into whatever runs the agent, not one terminal:
+
+- **In:** `jury notify` writes `.git/jury/notify`, and every open `jury` watches that file.
+  A file rather than a signal, so it works on every platform, needs no process lookup, and
+  reaches every `jury` on the repository at once. Anything that knows the code changed can
+  call it: an agent's hook, a git hook, a script watching an agent's own status.
+- **Out to the terminal:** jury reports its state with the Program Status Protocol
+  (OSC 7501). *done* means a review is ready and not yet read, the protocol's own meaning, so
+  a terminal can flag it the way it flags a finished build.
+- **Out to the agent:** `notify` keeps the pane variables of whoever ran it, and notes go
+  back through `JURY_SEND_COMMAND` with those variables set. Rex is built in because it can
+  be driven without configuration; every other terminal is one shell command away, and
+  without one the notes are saved to a file rather than lost.
+

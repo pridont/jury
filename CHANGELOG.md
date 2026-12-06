@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### In the terminal
+
+- `jury`, the review in a terminal: cohorts and steps beside the hunk being read, with
+  syntax colours, a line cursor, the mouse, notes, and the same marks as the extension.
+- `jury notify` re-reads the change in every open `jury` when an agent finishes a turn,
+  and `--open` opens one beside the agent.
+- Notes go back to the agent's pane with `a`: through `JURY_SEND_COMMAND`, Rex, or a file.
+- Reports its state to the terminal with the Program Status Protocol (OSC 7501).
+
 ## 0.1.0
 
 First release on the VS Code Marketplace.
