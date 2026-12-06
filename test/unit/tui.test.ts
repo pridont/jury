@@ -301,6 +301,13 @@ describe('takeMouse', () => {
     expect(second).toEqual({ keys: '', reports: [{ button: 65, x: 80, y: 40, pressed: true }], rest: '' });
   });
 
+  it('holds back a read that ends at ESC [, before the < that marks a report', () => {
+    const first = takeMouse('j\x1b[');
+    expect(first).toEqual({ keys: 'j', reports: [], rest: '\x1b[' });
+    expect(takeMouse(first.rest + '<65;80;40M')).toEqual({ keys: '', reports: [{ button: 65, x: 80, y: 40, pressed: true }], rest: '' });
+    expect(takeMouse(first.rest + 'B').keys).toBe('\x1b[B');
+  });
+
   it('leaves escape and arrow keys alone', () => {
     expect(takeMouse('\x1b[B\x1b')).toEqual({ keys: '\x1b[B\x1b', reports: [], rest: '' });
   });
