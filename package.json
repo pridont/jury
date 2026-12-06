@@ -36,6 +36,9 @@
     "ai"
   ],
   "main": "./dist/extension.js",
+  "bin": {
+    "jury": "./dist/jury.js"
+  },
   "activationEvents": [
     "onView:jury.stack"
   ],
@@ -863,5 +866,8 @@
     "typescript": "^5.6.0",
     "vite": "^8.3.0",
     "vitest": "^4.1.11"
+  },
+  "dependencies": {
+    "shiki": "^4.6.0"
   }
 }

@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { matchLines } from '../model/lines.js';
-import type { SessionHost } from '../session.js';
+import type { SessionHost } from './host.js';
 import { decode } from './content.js';
 import { fileForUri } from './diff.js';
 

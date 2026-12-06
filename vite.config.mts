@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { defineConfig, type Plugin } from 'vite';
 
 /** The colour the editor draws its own icons in, on light and on dark themes. */
@@ -17,6 +17,8 @@ function themedLoaders(): Plugin {
   return {
     name: 'jury-themed-loaders',
     async closeBundle() {
+      // A fresh build writes `jury` without the execute bit `npm link` gave it.
+      await chmod('dist/jury.js', 0o755);
       const out = 'dist/loaders';
       await mkdir(out, { recursive: true });
       const source = await readFile('media/jury-loading.svg', 'utf8');
@@ -33,14 +35,22 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [themedLoaders()],
     build: {
-      ssr: 'src/extension.ts',
+      // The extension, and `jury`, the terminal front end (src/tui), which never loads vscode.
+      ssr: true,
       outDir: 'dist',
       target: 'node20',
       sourcemap: !production,
       minify: production,
       rolldownOptions: {
-        external: ['vscode'],
-        output: { format: 'cjs', entryFileNames: 'extension.js' },
+        input: { extension: 'src/extension.ts', jury: 'src/tui/main.ts' },
+        // shiki is loaded from node_modules by the terminal front end only; bundling it would
+        // put megabytes of grammars into the extension package.
+        external: ['vscode', 'shiki'],
+        output: {
+          format: 'cjs',
+          entryFileNames: '[name].js',
+          banner: (chunk) => (chunk.name === 'jury' ? '#!/usr/bin/env node' : ''),
+        },
       },
     },
     ssr: { noExternal: true },

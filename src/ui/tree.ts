@@ -1,7 +1,8 @@
 import { basename, dirname } from 'node:path/posix';
 import * as vscode from 'vscode';
 import type { FileChange } from '../git/parse.js';
-import type { Session, SessionHost } from '../session.js';
+import type { Session } from '../session.js';
+import type { SessionHost } from './host.js';
 import type { Activity } from './activity.js';
 import type { Cohort, Comment, Layer, Risk } from '../model/types.js';
 import { questionLines } from './walkthrough.js';

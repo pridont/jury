@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { contentSide } from '../git/parse.js';
 import { buildOrder, stepStarts, type Entry } from '../model/order.js';
-import type { SessionHost } from '../session.js';
+import type { SessionHost } from './host.js';
 import { fileForUri } from './diff.js';
 
 /**
